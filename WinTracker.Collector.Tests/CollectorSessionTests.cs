@@ -32,6 +32,17 @@ public sealed class CollectorSessionTests
             Assert.True(writer.Events[i].StateStartUtc >= writer.Events[i - 1].StateEndUtc);
     }
 
+    [Fact]
+    public async Task LargeBackwardsClockCorrectionDoesNotStopRecordingUntilTheOldTime()
+    {
+        // The clock was one hour ahead, then corrected. Recording must resume on the corrected time.
+        var writer = await Run(new[] { 3600, 3615, 15, 30, 45 });
+        Assert.Contains(writer.Events, e => e.StateStartUtc == Start.AddSeconds(15) && e.StateEndUtc == Start.AddSeconds(30));
+        Assert.Contains(writer.Events, e => e.StateStartUtc == Start.AddSeconds(30) && e.StateEndUtc == Start.AddSeconds(45));
+        Assert.All(writer.Events, e => Assert.True(e.StateEndUtc > e.StateStartUtc));
+        Assert.Equal(45, writer.Events.Sum(e => (e.StateEndUtc - e.StateStartUtc).TotalSeconds));
+    }
+
     private static async Task<RecordingWriter> Run(int[] seconds, Func<bool>? available = null)
     {
         var channel = Channel.CreateUnbounded<CollectReason>();
