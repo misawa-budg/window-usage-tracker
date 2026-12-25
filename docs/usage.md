@@ -85,6 +85,20 @@ node --test browser-extension/tests/*.test.js
 dotnet list WinTracker.slnx package --vulnerable --include-transitive
 ```
 
+### 画面と常駐動作の確認
+
+Collectorを正常停止してから、次の1コマンドを実行します。単体テスト、ビルド、実際のexeとウィンドウを使ったE2Eテストをローカルで続けて実行します。
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/Test-WindowsE2E.ps1
+```
+
+E2Eの実行中は小さなウィンドウの表示・切替とViewerの操作が自動で行われるため、マウスとキーボードには触れないでください。
+記録・DBロック・停止・再起動、ブラウザ中継、自動起動の登録、Viewerの6画面を確認し、`origin/main` のViewerと画面を比較します（比較元は `-BaseRef` で変更可）。
+データは一時フォルダに作り、通常の記録DB・設定・ブラウザのプロフィール・ホスト登録は使いません。自動起動は専用の名前で登録し、終了時に解除します。
+画像とログはGit管理外の `artifacts/e2e-日時` に保存します。`recorded.png` には実行時に開いていたアプリ名が写るため、共有前に確認してください。
+実際のブラウザと拡張、PCのロック・スリープ・ログオフ、時計の変更は対象外です。
+
 ### 配布物を作る
 
 PowerShellで `./release.ps1` を実行すると `artifacts/release-日時` にFD/SCの全6ZIPを生成します。既存の非空出力先やDB・ログ混入を拒否し、稼働中アプリは停止しません。
