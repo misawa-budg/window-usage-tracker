@@ -3,10 +3,16 @@ using Microsoft.Data.Sqlite;
 internal sealed class SqliteEventWriter : IAppEventWriter
 {
     private const int BatchSize = 30;
+    // About 2-3 hours with 15 apps. A lock lasting longer than this is a real failure, not contention.
+    private const int MaximumBufferedWhileLocked = 10_000;
+    private const int SqliteBusy = 5;
 
     private readonly SqliteConnection _connection;
     private readonly SqliteCommand _insertCommand;
+    private readonly SqliteCommand _extendCommand;
     private readonly List<AppEvent> _buffer = [];
+    // Last saved row per app, so a continued checkpoint extends it instead of adding a row.
+    private readonly Dictionary<string, (long Id, AppEvent Event)> _lastRows = new(StringComparer.OrdinalIgnoreCase);
     private bool _disposed;
     private readonly bool _storeWindowTitles;
     private readonly bool _storeBrowserHostnames;
@@ -54,7 +60,8 @@ internal sealed class SqliteEventWriter : IAppEventWriter
                 $state,
                 $source,
                 $service_id
-            );
+            )
+            RETURNING id;
             """;
         _insertCommand.Parameters.Add("$event_at_utc", SqliteType.Text);
         _insertCommand.Parameters.Add("$state_start_utc", SqliteType.Text);
@@ -66,6 +73,13 @@ internal sealed class SqliteEventWriter : IAppEventWriter
         _insertCommand.Parameters.Add("$state", SqliteType.Text);
         _insertCommand.Parameters.Add("$source", SqliteType.Text);
         _insertCommand.Parameters.Add("$service_id", SqliteType.Text);
+
+        _extendCommand = _connection.CreateCommand();
+        _extendCommand.CommandText =
+            "UPDATE app_events SET event_at_utc = $end, state_end_utc = $end, source = $source WHERE id = $id;";
+        _extendCommand.Parameters.Add("$end", SqliteType.Text);
+        _extendCommand.Parameters.Add("$source", SqliteType.Text);
+        _extendCommand.Parameters.Add("$id", SqliteType.Integer);
     }
 
     public void Write(AppEvent appEvent)
@@ -76,9 +90,10 @@ internal sealed class SqliteEventWriter : IAppEventWriter
         }
 
         _buffer.Add(_storeWindowTitles ? appEvent : appEvent with { Title = string.Empty });
-        if (_buffer.Count >= BatchSize)
+        // Modulo: while the database is locked, wait for it once per batch rather than on every event.
+        if (_buffer.Count % BatchSize == 0)
         {
-            try { FlushBuffer(); }
+            try { FlushUnlessLocked(); }
             catch
             {
                 // Write failed: this event was not accepted. Retrying must not duplicate it.
@@ -102,6 +117,7 @@ internal sealed class SqliteEventWriter : IAppEventWriter
         finally
         {
             _insertCommand.Dispose();
+            _extendCommand.Dispose();
             _connection.Dispose();
             _disposed = true;
         }
@@ -110,7 +126,17 @@ internal sealed class SqliteEventWriter : IAppEventWriter
     public void Flush()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        FlushBuffer();
+        FlushUnlessLocked();
+    }
+
+    // Another process holding the database briefly must not end collection; the buffer is saved next time.
+    private void FlushUnlessLocked()
+    {
+        try { FlushBuffer(); }
+        catch (SqliteException error) when (error.SqliteErrorCode == SqliteBusy && _buffer.Count < MaximumBufferedWhileLocked)
+        {
+            Console.Error.WriteLine($"Database is locked; {_buffer.Count} events will be saved later.");
+        }
     }
 
     private static void InitializeSchema(SqliteConnection connection)
@@ -156,18 +182,45 @@ internal sealed class SqliteEventWriter : IAppEventWriter
             return;
         }
 
-        using var transaction = _connection.BeginTransaction();
-        _insertCommand.Transaction = transaction;
-
-        foreach (AppEvent appEvent in _buffer)
+        try
         {
-            BindParameters(appEvent);
-            _insertCommand.ExecuteNonQuery();
-        }
+            using var transaction = _connection.BeginTransaction();
+            _insertCommand.Transaction = _extendCommand.Transaction = transaction;
 
-        transaction.Commit();
-        _insertCommand.Transaction = null;
+            foreach (AppEvent appEvent in _buffer)
+            {
+                if (_lastRows.TryGetValue(appEvent.ExeName, out var last) &&
+                    IsContinuation(last.Event, appEvent) && TryExtend(last.Id, appEvent))
+                {
+                    _lastRows[appEvent.ExeName] = (last.Id, appEvent);
+                    continue;
+                }
+                BindParameters(appEvent);
+                _lastRows[appEvent.ExeName] = ((long)_insertCommand.ExecuteScalar()!, appEvent);
+            }
+
+            transaction.Commit();
+        }
+        catch
+        {
+            _lastRows.Clear(); // May refer to rows that were rolled back.
+            throw;
+        }
+        finally { _insertCommand.Transaction = _extendCommand.Transaction = null; }
         _buffer.Clear();
+    }
+
+    // Only a checkpoint ends without the state changing.
+    private static bool IsContinuation(AppEvent last, AppEvent next) =>
+        last.Source == "checkpoint" &&
+        next == last with { StateStartUtc = last.StateEndUtc, StateEndUtc = next.StateEndUtc, Source = next.Source };
+
+    private bool TryExtend(long id, AppEvent appEvent)
+    {
+        _extendCommand.Parameters["$end"].Value = appEvent.StateEndUtc.ToString("O");
+        _extendCommand.Parameters["$source"].Value = appEvent.Source;
+        _extendCommand.Parameters["$id"].Value = id;
+        return _extendCommand.ExecuteNonQuery() == 1;
     }
 
     private void BindParameters(AppEvent appEvent)

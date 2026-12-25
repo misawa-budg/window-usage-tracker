@@ -129,6 +129,68 @@ public sealed class CollectorPersistenceTests
         finally { SqliteConnection.ClearAllPools(); File.Delete(path); }
     }
 
+    [Fact]
+    public void ContinuousCheckpointsExtendOneRowInsteadOfAddingOnePerInterval()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"wintracker-extend-{Guid.NewGuid():N}.db");
+        try
+        {
+            using var writer = new SqliteEventWriter(path);
+            var tracker = new AppIntervalTracker(writer);
+            tracker.ApplySnapshot(Snapshot("Active"), Start, "win_event");
+            for (int i = 1; i <= 40; i++) tracker.Checkpoint(Start.AddSeconds(15 * i), "checkpoint");
+            tracker.ApplySnapshot(Snapshot("Open"), Start.AddSeconds(605), "win_event");
+            tracker.Checkpoint(Start.AddSeconds(615), "checkpoint", close: true);
+            // Reopening after an unobserved gap must not be bridged into the saved row.
+            tracker.ApplySnapshot(Snapshot("Open"), Start.AddSeconds(900), "win_event");
+            tracker.Checkpoint(Start.AddSeconds(915), "checkpoint");
+            Assert.Equal(new[] { "Active|0|605|win_event", "Open|605|615|checkpoint", "Open|900|915|checkpoint" }, ReadRows(path));
+        }
+        finally { SqliteConnection.ClearAllPools(); File.Delete(path); }
+    }
+
+    [Theory]
+    [InlineData("BEGIN EXCLUSIVE;")] // e.g. a DB tool or a backup
+    [InlineData("BEGIN; SELECT COUNT(*) FROM app_events;")] // e.g. a slow Viewer read, which blocks COMMIT
+    public void TemporarilyLockedDatabaseDelaysSavingInsteadOfFailing(string takeLock)
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"wintracker-busy-{Guid.NewGuid():N}.db");
+        try
+        {
+            using var writer = new SqliteEventWriter(path);
+            var tracker = new AppIntervalTracker(writer);
+            tracker.ApplySnapshot(Snapshot("Active"), Start, "win_event");
+            tracker.Checkpoint(Start.AddSeconds(15), "checkpoint");
+            using (var other = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString()))
+            {
+                other.Open();
+                using var command = other.CreateCommand();
+                command.CommandText = takeLock;
+                command.ExecuteNonQuery();
+                tracker.Checkpoint(Start.AddSeconds(30), "checkpoint");
+                command.CommandText = "ROLLBACK;";
+                command.ExecuteNonQuery();
+            }
+            tracker.Checkpoint(Start.AddSeconds(45), "checkpoint");
+            Assert.Equal(45, ReadRows(path).Sum(row => int.Parse(row.Split('|')[2]) - int.Parse(row.Split('|')[1])));
+        }
+        finally { SqliteConnection.ClearAllPools(); File.Delete(path); }
+    }
+
+    private static List<string> ReadRows(string path)
+    {
+        using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString());
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT state, state_start_utc, state_end_utc, source FROM app_events ORDER BY state_start_utc";
+        using var reader = command.ExecuteReader();
+        var rows = new List<string>();
+        while (reader.Read())
+            rows.Add($"{reader.GetString(0)}|{Seconds(reader.GetString(1))}|{Seconds(reader.GetString(2))}|{reader.GetString(3)}");
+        return rows;
+        static double Seconds(string value) => (DateTimeOffset.Parse(value) - Start).TotalSeconds;
+    }
+
     internal static Dictionary<string, AppSnapshot> Snapshot(string state) => new(StringComparer.OrdinalIgnoreCase)
     {
         ["editor.exe"] = new AppSnapshot("editor.exe", 1, "0x1", "test", state)
