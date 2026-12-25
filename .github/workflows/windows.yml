@@ -1,0 +1,62 @@
+name: Windows
+
+on:
+  push:
+    branches: [main, claude/windows-e2e-wip]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      DOTNET_NOLOGO: true
+      DOTNET_CLI_TELEMETRY_OPTOUT: true
+      PYTHONUTF8: 1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Build
+        run: |
+          dotnet publish WinTracker.Collector -c Release -r win-x64 --self-contained false -o artifacts/e2e/collector
+          if ($LASTEXITCODE) { exit 1 }
+          dotnet publish WinTracker.BrowserHost -c Release -r win-x64 --self-contained false -o artifacts/e2e/browser-host
+          if ($LASTEXITCODE) { exit 1 }
+          dotnet build WinTracker.Viewer -c Release -r win-x64 --self-contained true -p:WindowsAppSDKSelfContained=true "-p:OutDir=$PWD\artifacts\e2e\viewer\\"
+      - name: Unit tests
+        run: |
+          dotnet test WinTracker.Collector.Tests
+          if ($LASTEXITCODE) { exit 1 }
+          dotnet test WinTracker.Viewer.Tests
+          if ($LASTEXITCODE) { exit 1 }
+          node --test (Get-ChildItem browser-extension/tests/*.test.js).FullName
+      - name: Build the Viewer to compare with
+        if: ${{ !cancelled() }}
+        run: |
+          $base = "${{ github.event.pull_request.base.sha || 'origin/main' }}"
+          git worktree add --detach "$env:RUNNER_TEMP\base" $base
+          dotnet build "$env:RUNNER_TEMP\base\WinTracker.Viewer" -c Release -r win-x64 --self-contained true -p:WindowsAppSDKSelfContained=true "-p:OutDir=$PWD\artifacts\base-viewer\\"
+      - name: E2E
+        if: ${{ !cancelled() }}
+        run: |
+          pip install --quiet pywinauto==0.6.9 pillow==11.3.0
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          python tests/e2e/windows_e2e.py --build artifacts/e2e --base-viewer artifacts/base-viewer/WinTracker.Viewer.exe --output artifacts/screens
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: screenshots
+          path: artifacts/screens
+          retention-days: 14
