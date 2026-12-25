@@ -81,14 +81,21 @@ internal static class ForegroundCollector
             {
                 DateTimeOffset now = clock.GetUtcNow();
                 // Do not bridge sleep, long stalls, or backwards wall-clock adjustments.
+                TimeSpan maximumGap = TimeSpan.FromSeconds(settings.CheckpointIntervalSeconds * 2);
                 bool clockWentBackwards = now < lastObserved;
-                if (clockWentBackwards || now - lastObserved > TimeSpan.FromSeconds(settings.CheckpointIntervalSeconds * 2))
+                if (clockWentBackwards || now - lastObserved > maximumGap)
                 {
                     tracker.Checkpoint(lastObserved, "observation_gap", close: true);
                     observationInterrupted?.Invoke();
                     lastScan = DateTimeOffset.MinValue;
                     lastCheckpoint = now;
-                    if (clockWentBackwards) continue;
+                    if (clockWentBackwards)
+                    {
+                        // Wait out small corrections to avoid overlap. After a large one, resume on the
+                        // corrected clock instead of losing everything until the old time is reached.
+                        if (lastObserved - now > maximumGap) lastObserved = now;
+                        else continue;
+                    }
                 }
                 if (sessionAvailable is not null && !sessionAvailable())
                 {
