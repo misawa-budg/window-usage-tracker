@@ -127,6 +127,20 @@ public sealed class BrowserBridgeTests
     }
 
     [Fact]
+    public async Task TemporarilyUnavailablePipeDoesNotDisableTheBridgeUntilRestart()
+    {
+        string name = "WinTracker-test-" + Guid.NewGuid().ToString("N");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        var occupied = new NamedPipeServerStream(name, PipeDirection.InOut, 1);
+        await using var hub = new BrowserServiceHub(() => { }, () => Edge, name);
+        occupied.Dispose();
+        using var client = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous);
+        await client.ConnectAsync(timeout.Token);
+        await BrowserWire.WriteAsync(client, new("hello", Browser: "edge"), timeout.Token);
+        Assert.Equal("probe", (await BrowserWire.ReadAsync(client, timeout.Token))?.Kind);
+    }
+
+    [Fact]
     public async Task RealPipeExchangesProbesAndDropsDisconnectedClients()
     {
         string pipeName = "WinTracker-test-" + Guid.NewGuid().ToString("N");

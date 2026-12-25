@@ -73,14 +73,29 @@ internal sealed class BrowserServiceHub : IAsyncDisposable
 
     private async Task AcceptAsync()
     {
+        bool reported = false;
         try
         {
             while (!_stop.IsCancellationRequested)
             {
-                var pipe = new NamedPipeServerStream(_pipeName, PipeDirection.InOut, 8,
-                    PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
-                try { await pipe.WaitForConnectionAsync(_stop.Token); }
-                catch { pipe.Dispose(); throw; }
+                NamedPipeServerStream? pipe = null;
+                try
+                {
+                    pipe = new NamedPipeServerStream(_pipeName, PipeDirection.InOut, 8,
+                        PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+                    await pipe.WaitForConnectionAsync(_stop.Token);
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    // One failed connection must not disable the bridge until the Collector restarts.
+                    pipe?.Dispose();
+                    if (!reported) Console.Error.WriteLine("Browser bridge unavailable; retrying. App recording continues.");
+                    reported = true;
+                    await Task.Delay(TimeSpan.FromSeconds(1), _stop.Token);
+                    continue;
+                }
+                catch { pipe?.Dispose(); throw; }
+                reported = false;
                 _connections.RemoveAll(task => task.IsCompleted);
                 _connections.Add(HandleAsync(pipe));
                 // Bound open handles, handshakes and per-profile tasks.
@@ -88,7 +103,6 @@ internal sealed class BrowserServiceHub : IAsyncDisposable
             }
         }
         catch (OperationCanceledException) when (_stop.IsCancellationRequested) { }
-        catch (IOException) { Console.Error.WriteLine("Browser bridge unavailable; app recording continues."); }
     }
 
     private async Task HandleAsync(NamedPipeServerStream pipe)
