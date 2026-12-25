@@ -41,7 +41,8 @@ $launcherBody = @(
     ('shell.CurrentDirectory = "{0}"' -f $escapedWorkingDirectory)
     ('shell.Run """{0}"" --background", 0, False' -f $escapedExePath)
 )
-Set-Content -Path $launcherPath -Value $launcherBody -Encoding ASCII
+# UTF-16 keeps non-ASCII paths (e.g. a Japanese user name) intact for Windows Script Host.
+Set-Content -LiteralPath $launcherPath -Value $launcherBody -Encoding Unicode
 
 $existing = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
 if ($null -ne $existing) {
