@@ -50,6 +50,21 @@ public sealed class CollectorSessionTests
         Assert.Equal(8, writer.Events.Sum(e => (e.StateEndUtc - e.StateStartUtc).TotalSeconds));
     }
 
+    [Fact]
+    public async Task ForegroundThatChangedWithoutAnotherEventIsCapturedAgain()
+    {
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        IntPtr captured = 1; // the event arrived while the previous window was still reported
+        int changes = 0;
+        await ForegroundCollector.WatchForegroundAsync(() => 2, () => captured, () => true, () =>
+        {
+            changes++;
+            captured = 2;
+            stop.CancelAfter(100);
+        }, TimeSpan.FromMilliseconds(5), stop.Token);
+        Assert.Equal(1, changes);
+    }
+
     private static async Task<RecordingWriter> Run(int[] seconds, Func<bool>? available = null, int checkpointSeconds = 15)
     {
         var channel = Channel.CreateUnbounded<CollectReason>();
