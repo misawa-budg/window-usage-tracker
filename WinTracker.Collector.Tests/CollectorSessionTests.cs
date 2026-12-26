@@ -43,7 +43,14 @@ public sealed class CollectorSessionTests
         Assert.Equal(45, writer.Events.Sum(e => (e.StateEndUtc - e.StateStartUtc).TotalSeconds));
     }
 
-    private static async Task<RecordingWriter> Run(int[] seconds, Func<bool>? available = null)
+    [Fact]
+    public async Task WaitingForALockedDatabaseIsNotAGapEvenWithTheShortestCheckpoint()
+    {
+        var writer = await Run(new[] { 0, 1, 4, 7, 8 }, checkpointSeconds: 1);
+        Assert.Equal(8, writer.Events.Sum(e => (e.StateEndUtc - e.StateStartUtc).TotalSeconds));
+    }
+
+    private static async Task<RecordingWriter> Run(int[] seconds, Func<bool>? available = null, int checkpointSeconds = 15)
     {
         var channel = Channel.CreateUnbounded<CollectReason>();
         foreach (int _ in seconds) channel.Writer.TryWrite(CollectReason.Checkpoint);
@@ -51,7 +58,7 @@ public sealed class CollectorSessionTests
         var writer = new RecordingWriter();
         var clock = new SequenceClock(new[] { Start }.Concat(seconds.Select(second => Start.AddSeconds(second))));
         await ForegroundCollector.RunLoopAsync(channel.Reader, CancellationToken.None, writer,
-            new CollectorSettings(), () => Snapshot("Active"), clock, sessionAvailable: available);
+            new CollectorSettings { CheckpointIntervalSeconds = checkpointSeconds }, () => Snapshot("Active"), clock, sessionAvailable: available);
         return writer;
     }
 

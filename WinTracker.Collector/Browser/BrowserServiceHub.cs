@@ -179,18 +179,18 @@ internal sealed class BrowserServiceHub : IAsyncDisposable
     private async Task RefreshAsync()
     {
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
-        DateTimeOffset nextProbe = DateTimeOffset.UtcNow.AddSeconds(10);
+        long nextProbe = Environment.TickCount64 + 10_000; // Unaffected by wall-clock corrections.
         try
         {
             while (await timer.WaitForNextTickAsync(_stop.Token))
             {
                 lock (_gate)
                 {
-                    if (_clients.Count != 0 && DateTimeOffset.UtcNow >= nextProbe)
+                    if (_clients.Count != 0 && Environment.TickCount64 >= nextProbe)
                     {
                         _state.SetForeground(_foreground());
                         foreach (Client client in _clients.Values) Probe(client);
-                        nextProbe = DateTimeOffset.UtcNow.AddSeconds(10);
+                        nextProbe = Environment.TickCount64 + 10_000;
                     }
                 }
                 // A cheap lease check does not enumerate windows or trigger a scan when unchanged.
