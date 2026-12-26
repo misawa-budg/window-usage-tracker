@@ -7,6 +7,7 @@
   - 役割: Windowsのウィンドウ状態を収集し、SQLiteへ保存する常駐プロセス
   - 主な責務:
     - Win32イベントフック (`EVENT_SYSTEM_FOREGROUND / MINIMIZESTART / MINIMIZEEND`)
+    - 前面ウィンドウの確認（1秒ごと、違いがあるときだけ再取得）
     - 低頻度再スキャン（設定値、既定300秒）
     - 状態判定（`Active / Open / Minimized`）
     - 区間イベントを `app_events` にバッチ保存（30件、既定15秒ごとにもflush）

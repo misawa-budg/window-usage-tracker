@@ -68,6 +68,7 @@ iPhoneのスクリーンタイムのように、使ったアプリをタイム�
 - `EVENT_SYSTEM_MINIMIZEEND`（最小化終了）
 
 ### 補完再スキャン
+- 1秒ごとに前面ウィンドウだけを確認し、最後に記録した前面と違えば再取得する（切替通知の時点で古い前面が返る場合への対応）
 - `collector.settings.json` の `rescanIntervalSeconds` に従って全体整合性チェックを実行（既定300秒）
 - `EnumWindows` でトップレベルウィンドウを列挙し、`Open/Minimized` を再評価
 - 再スキャン由来のレコードは `source=rescan` として保存

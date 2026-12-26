@@ -20,22 +20,27 @@ internal static class ForegroundCollector
         await using var browserHub = settings.EnableBrowserTracking
             ? new BrowserServiceHub(RequestCapture, WindowSnapshotProvider.CaptureBrowserForeground,
                 storeBrowserHostnames: settings.StoreBrowserHostnames) : null;
-        using var hookPump = new WinEventHookPump(reason =>
+        void ForegroundChanged()
         {
             browserHub?.ForegroundChanged();
-            Interlocked.Exchange(ref captureRequested, 1);
-            signals.Writer.TryWrite(reason);
-        }, error => signals.Writer.TryComplete(error));
+            RequestCapture();
+        }
+        long capturedForeground = 0;
+        using var hookPump = new WinEventHookPump(_ => ForegroundChanged(), error => signals.Writer.TryComplete(error));
         hookPump.Start();
         signals.Writer.TryWrite(CollectReason.Startup);
         using var producerCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(settings.CheckpointIntervalSeconds));
-        Task producer = ProduceTicksAsync();
+        Task producer = Task.WhenAll(ProduceTicksAsync(), WatchForegroundAsync(Win32.GetForegroundWindow,
+            () => (IntPtr)Interlocked.Read(ref capturedForeground), SessionAvailability.IsInputDesktop,
+            ForegroundChanged, TimeSpan.FromSeconds(1), producerCancellation.Token));
         try
         {
             await RunLoopAsync(signals.Reader, cancellationToken, eventWriter, settings,
                 () =>
                 {
+                    // Read before the scan: a change during the scan must look like a difference.
+                    Interlocked.Exchange(ref capturedForeground, Win32.GetForegroundWindow());
                     var snapshot = WindowSnapshotProvider.CaptureCurrentStates(excluded);
                     if (browserHub is not null)
                         foreach (string key in snapshot.Keys.ToArray())
@@ -61,6 +66,20 @@ internal static class ForegroundCollector
             }
             catch (OperationCanceledException) when (producerCancellation.IsCancellationRequested) { }
         }
+    }
+
+    // Windows can send the foreground event before the window really is in front, and send no second one.
+    // Without this check the previous app would stay "Active" until the next event or rescan.
+    internal static async Task WatchForegroundAsync(Func<IntPtr> current, Func<IntPtr> captured,
+        Func<bool> sessionAvailable, Action changed, TimeSpan interval, CancellationToken cancellationToken)
+    {
+        using var timer = new PeriodicTimer(interval);
+        try
+        {
+            while (await timer.WaitForNextTickAsync(cancellationToken))
+                if (current() != captured() && sessionAvailable()) changed();
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
     }
 
     // Keep the OS adapter separate so failures and time boundaries can be tested.
