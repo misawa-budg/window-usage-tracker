@@ -50,7 +50,7 @@ internal static class ViewerScenarios
             if (SaveDifference(baseline[name], image, Path.Combine(output, $"diff-{name}.png")) is > 0 and int count)
                 changed.Add($"{name}={count}px");
         // An intended UI change is legitimate, so a difference asks for a look instead of failing.
-        return changed.Count == 0 ? $"{current.Count}画面が比較元と完全に一致"
+        return changed.Count == 0 ? $"{current.Count}画面が比較元と一致（描画ごとのわずかな色の揺れは除く）"
             : $"要確認: 比較元と差があります（{string.Join(", ", changed)}）。diff-*.png の赤い部分を見てください";
     }
 
@@ -94,7 +94,8 @@ internal static class ViewerScenarios
         int count = 0;
         for (int i = 0; i < right.Length; i += 4)
         {
-            bool same = left.AsSpan(i, 3).SequenceEqual(right.AsSpan(i, 3));
+            // The same Viewer already varies by up to 5 of 255 between runs, at bar edges and rounded corners.
+            bool same = Enumerable.Range(i, 3).All(x => Math.Abs(left[x] - right[x]) <= 8);
             if (!same) count++;
             (right[i], right[i + 1], right[i + 2], right[i + 3]) = same
                 ? ((byte)(right[i] / 3), (byte)(right[i + 1] / 3), (byte)(right[i + 2] / 3), (byte)255) : ((byte)0, (byte)0, (byte)255, (byte)255);
