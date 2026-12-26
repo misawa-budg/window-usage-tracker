@@ -10,6 +10,7 @@ public sealed record CollectorSettings
     public bool EnableBrowserTracking { get; init; } = false;
     public bool StoreBrowserHostnames { get; init; } = false;
     public string SqliteFilePath { get; init; } = Path.Combine("data", "collector.db");
+    public string? SqliteBackupDirectory { get; init; }
 
     public string[] ExcludedExeNames { get; init; } =
     [

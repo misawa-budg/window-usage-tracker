@@ -27,12 +27,24 @@ Portable版はルートの `collector.settings.json`、開発時は `WinTracker.
 | 設定 | 既定値 | 用途 |
 | --- | --- | --- |
 | `sqliteFilePath` | `data/collector.db` | 記録の保存先 |
+| `sqliteBackupDirectory` | 未設定（無効） | 起動時・1時間ごと・正常停止時のDBバックアップ先 |
 | `rescanIntervalSeconds` | `300` | ウィンドウ全列挙の再確認間隔 |
 | `checkpointIntervalSeconds` | `15` | 継続区間の保存間隔（1〜300秒） |
 | `storeWindowTitles` | `false` | タイトルの平文保存 |
 | `enableBrowserTracking` | `false` | 任意のブラウザ拡張連携 |
 | `storeBrowserHostnames` | `false` | 未対応サイトのホスト名保存（連携有効時のみ） |
 | `excludedExeNames` | 同梱JSONを参照 | 収集対象から除外するexe名 |
+
+### DBのバックアップ
+
+記録中のDBはクラウド同期の対象外へ置き、`sqliteFilePath` に絶対パスを指定することもできます。
+CollectorとViewerは同じ設定を読むため、起動方法は変わりません。
+`sqliteBackupDirectory` を指定すると、CollectorがSQLiteのBackup APIで整合したコピーを作成し、
+整合性検査に通ったものだけを `collector-backup-yyyy-MM-dd.db` として保存します。
+同日のコピーは更新し、記録のある直近14日分を保持します。相対パスはDBと同じくアプリのルート基準です。
+バックアップの失敗は標準エラーへ出し、記録は継続、5分後以降の保存時に再試行します。
+未設定の場合とDEMO作成ではバックアップしません。バックアップにも同じ個人データが含まれるため、Gitに追加しないでください。
+復元時はCollectorとViewerを閉じ、現在のDBとジャーナル類を保全してから、検査済みコピーを別のDBパスに置いて設定を切り替えます。
 
 ### プライバシー
 

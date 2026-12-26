@@ -16,8 +16,10 @@ internal sealed class SqliteEventWriter : IAppEventWriter
     private bool _disposed;
     private readonly bool _storeWindowTitles;
     private readonly bool _storeBrowserHostnames;
+    private readonly SqliteDatabaseBackup? _backup;
 
-    public SqliteEventWriter(string databasePath, bool storeWindowTitles = false, bool storeBrowserHostnames = false)
+    public SqliteEventWriter(string databasePath, bool storeWindowTitles = false,
+        bool storeBrowserHostnames = false, string? backupDirectory = null)
     {
         _storeWindowTitles = storeWindowTitles;
         _storeBrowserHostnames = storeBrowserHostnames;
@@ -80,6 +82,11 @@ internal sealed class SqliteEventWriter : IAppEventWriter
         _extendCommand.Parameters.Add("$end", SqliteType.Text);
         _extendCommand.Parameters.Add("$source", SqliteType.Text);
         _extendCommand.Parameters.Add("$id", SqliteType.Integer);
+        if (!string.IsNullOrWhiteSpace(backupDirectory))
+        {
+            _backup = new SqliteDatabaseBackup(backupDirectory);
+            _backup.TryCreate(_connection);
+        }
     }
 
     public void Write(AppEvent appEvent)
@@ -113,6 +120,7 @@ internal sealed class SqliteEventWriter : IAppEventWriter
         try
         {
             FlushBuffer();
+            _backup?.TryCreate(_connection, force: true);
         }
         finally
         {
@@ -208,6 +216,7 @@ internal sealed class SqliteEventWriter : IAppEventWriter
         }
         finally { _insertCommand.Transaction = _extendCommand.Transaction = null; }
         _buffer.Clear();
+        _backup?.TryCreate(_connection);
     }
 
     // Only a checkpoint ends without the state changing.
