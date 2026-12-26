@@ -5,6 +5,7 @@ using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using FlaUI.Core.AutomationElements;
 using FlaUI.Core.Definitions;
+using FlaUI.Core.Exceptions;
 using FlaUI.UIA3;
 
 namespace WinTracker.E2E;
@@ -27,7 +28,7 @@ internal static class ViewerScenarios
         }
         using var viewer = new ViewerWindow(bundle, bundle.Viewer);
         Check.That(viewer.Text("CollectorStatusTextBlock") == "Collector 起動中", "Collectorの起動が画面に反映されていません");
-        Check.That(viewer.AllText().Contains("WinTrackerE2E-Viewed"), "記録したアプリが画面に表示されていません");
+        Check.Eventually(() => viewer.AllText().Contains("WinTrackerE2E-Viewed"), 10, "記録したアプリの画面表示");
         using (Bitmap image = viewer.Capture()) image.Save(Path.Combine(output, "recorded.png"), ImageFormat.Png);
         Check.That(bundle.RunCollector("--stop").ExitCode == 0, "Collectorを正常停止できませんでした");
         Check.Eventually(() => viewer.Text("CollectorStatusTextBlock") == "Collector 未検出", 10, "Collectorの停止が画面に反映されること");
@@ -128,7 +129,10 @@ internal sealed class ViewerWindow : IDisposable
             }, 40, "Viewerのウィンドウ表示");
             _handle = _process.MainWindowHandle;
             _window = _automation.FromHandle(_handle);
-            NativeWindow.Place(_handle, 1300, 900);
+            // Scale with the display so that the app section stays inside the captured area.
+            using (Graphics screen = Graphics.FromHwnd(IntPtr.Zero))
+                NativeWindow.Place(_handle, (int)(1300 * screen.DpiX / 96),
+                    Math.Min((int)(900 * screen.DpiY / 96), Screen.PrimaryScreen!.Bounds.Height));
             NativeWindow.Focus(_handle, "Viewer");
             WaitUntilLoaded();
         }
@@ -146,7 +150,8 @@ internal sealed class ViewerWindow : IDisposable
         combo.Expand();
         AutomationElement item = Check.Eventually(() => _window.FindFirstDescendant(x => x.ByControlType(ControlType.ListItem).And(x.ByName(label))),
             10, $"選択肢「{label}」");
-        item.Patterns.SelectionItem.Pattern.Select();
+        try { item.Patterns.SelectionItem.Pattern.Select(); }
+        catch (ElementNotEnabledException) { } // Selected, but the reload disabled the combo box before WinUI collapsed it.
         if (combo.ExpandCollapseState.Value != ExpandCollapseState.Collapsed) combo.Collapse();
         WaitUntilLoaded();
     }
@@ -183,7 +188,11 @@ internal sealed class ViewerWindow : IDisposable
     }
 
     private AutomationElement Find(string automationId) =>
-        Check.Eventually(() => _window.FindFirstDescendant(x => x.ByAutomationId(automationId)), 10, $"画面の要素 {automationId}");
+        Check.Eventually(() =>
+        {
+            try { return _window.FindFirstDescendant(x => x.ByAutomationId(automationId)); }
+            catch (Exception error) when (error is TimeoutException or ElementNotAvailableException) { return null; } // busy while starting
+        }, 10, $"画面の要素 {automationId}");
 
     private void WaitUntilLoaded()
     {
