@@ -18,13 +18,13 @@ public sealed class DatabaseBackupTests : IDisposable
         Execute(source, "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE records(id INTEGER PRIMARY KEY); INSERT INTO records VALUES(1);");
         Assert.True(File.Exists(Path.Combine(_root, "live.db-wal")));
         var clock = new Clock();
-        var backup = new SqliteDatabaseBackup(Path.Combine(_root, "backups"), clock);
-        Assert.True(backup.TryCreate(source));
+        var backup = new SqliteDatabaseBackup(Live, Path.Combine(_root, "backups"), clock);
+        Assert.True(backup.TryCreate());
         Assert.Equal(1L, Count(Snapshot(), "records"));
         Execute(source, "INSERT INTO records VALUES(2);");
         Assert.Equal(1L, Count(Snapshot(), "records"));
         clock.Advance(TimeSpan.FromHours(1));
-        Assert.True(backup.TryCreate(source));
+        Assert.True(backup.TryCreate());
         Assert.Equal(2L, Count(Snapshot(), "records"));
     }
 
@@ -34,7 +34,7 @@ public sealed class DatabaseBackupTests : IDisposable
         using (var source = Open("live.db"))
         {
             Execute(source, "CREATE TABLE records(id INTEGER PRIMARY KEY); INSERT INTO records VALUES(1);");
-            Assert.True(new SqliteDatabaseBackup(Path.Combine(_root, "backups"), new Clock()).TryCreate(source));
+            Assert.True(new SqliteDatabaseBackup(Live, Path.Combine(_root, "backups"), new Clock()).TryCreate());
         }
         byte[] before = File.ReadAllBytes(Snapshot());
         string sourcePath = Path.Combine(_root, "live.db");
@@ -43,8 +43,8 @@ public sealed class DatabaseBackupTests : IDisposable
         broken[pageSize] = 0; // Damage the table page, leaving the schema readable.
         File.WriteAllBytes(sourcePath, broken);
         using var corrupt = Open("live.db");
-        var backup = new SqliteDatabaseBackup(Path.Combine(_root, "backups"), new Clock());
-        Assert.False(backup.TryCreate(corrupt));
+        var backup = new SqliteDatabaseBackup(Live, Path.Combine(_root, "backups"), new Clock());
+        Assert.False(backup.TryCreate());
         Assert.NotNull(backup.LastError);
         Assert.Equal(before, File.ReadAllBytes(Snapshot()));
         Assert.Empty(Directory.GetFiles(Path.Combine(_root, "backups"), ".backup-*"));
@@ -63,30 +63,60 @@ public sealed class DatabaseBackupTests : IDisposable
     }
 
     [Fact]
-    public void RecordingContinuesWhileTheCopyIsRunning()
+    public async Task StalledBackupDiskDelaysNeitherRecordingNorShutdown()
+    {
+        using (var source = Open("live.db")) FillLarge(source);
+        string directory = Path.Combine(_root, "backups");
+        using var stalled = new ManualResetEventSlim();
+        using var resume = new ManualResetEventSlim();
+        var backup = new SqliteDatabaseBackup(Live, directory, new Clock())
+        {
+            StepCompleted = () => { stalled.Set(); resume.Wait(); }
+        };
+        backup.StartIfDue();
+        Assert.True(stalled.Wait(TimeSpan.FromSeconds(10)));
+
+        var watch = Stopwatch.StartNew();
+        using (var writer = new SqliteEventWriter(Live))
+        {
+            writer.Write(Event());
+            writer.Flush();
+            Assert.Equal(1L, Count(Live, "app_events"));
+            writer.Write(Event() with { ExeName = "last.exe" });
+        }
+        backup.Dispose();
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(5), $"Recording or shutdown waited {watch.Elapsed}.");
+        Assert.False(backup.Running.IsCompleted);
+        Assert.Equal(2L, Count(Live, "app_events"));
+
+        resume.Set();
+        await backup.Running.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Empty(Directory.GetFiles(directory));
+    }
+
+    [Fact]
+    public void CopyIsAConsistentSnapshotWhileRecordingContinues()
     {
         using var source = Open("live.db");
         FillLarge(source);
-        using var backup = new SqliteDatabaseBackup(Path.Combine(_root, "backups"), new Clock());
-        backup.StartIfDue(source);
-        int written = 0;
-        var slowest = TimeSpan.Zero;
-        while (!backup.Running.IsCompleted)
+        int steps = 0;
+        using var backup = new SqliteDatabaseBackup(Live, Path.Combine(_root, "backups"), new Clock())
         {
-            var watch = Stopwatch.StartNew();
-            // Also change a page that was copied early, not only the end of the file.
-            Execute(source, "BEGIN; INSERT INTO records(data) VALUES('new'); UPDATE records SET data='changed' WHERE id=1; COMMIT;");
-            if (watch.Elapsed > slowest) slowest = watch.Elapsed;
-            written++;
-            Thread.Sleep(5);
-        }
-        Assert.Null(backup.LastError);
-        Assert.True(written > 10, $"Only {written} writes completed during the copy.");
-        Assert.True(slowest < TimeSpan.FromSeconds(2), $"A write waited {slowest}.");
+            StepCompleted = () =>
+            {
+                // Changes a page that is already copied and adds one that is not.
+                Execute(source, "BEGIN; INSERT INTO records(data) VALUES('new'); UPDATE records SET data='changed' WHERE id=1; COMMIT;");
+                steps++;
+            }
+        };
+        Assert.True(backup.TryCreate(), backup.LastError);
+        Assert.InRange(steps, 10, 1000); // Restarting after every write would never finish.
+        Assert.Equal(50000L + steps, Count(Live, "records"));
+        Assert.Equal(50000L, Count(Snapshot(), "records"));
         using var copy = Open(Path.Combine("backups", "collector-backup-2026-10-20.db"));
         Assert.Equal("ok", Scalar(copy, "PRAGMA integrity_check;"));
-        Assert.Equal("changed", Scalar(copy, "SELECT data FROM records WHERE id=1;"));
-        Assert.InRange((long)Scalar(copy, "SELECT COUNT(*) FROM records WHERE data='new';"), 1, written);
+        Assert.Equal("delete", Scalar(copy, "PRAGMA journal_mode;"));
+        Assert.NotEqual("changed", Scalar(copy, "SELECT data FROM records WHERE id=1;"));
     }
 
     [Fact]
@@ -98,10 +128,11 @@ public sealed class DatabaseBackupTests : IDisposable
         Directory.CreateDirectory(directory);
         File.WriteAllText(Snapshot(), "previous");
         File.WriteAllText(Path.Combine(directory, ".backup-killed.tmp"), "leftover");
-        var backup = new SqliteDatabaseBackup(directory, new Clock());
-        backup.StartIfDue(source);
+        File.WriteAllText(Path.Combine(directory, ".backup-killed.tmp-journal"), "leftover");
+        var backup = new SqliteDatabaseBackup(Live, directory, new Clock());
+        backup.StartIfDue();
         Assert.True(SpinWait.SpinUntil(() => Directory.GetFiles(directory, ".backup-*")
-            .Any(path => !path.EndsWith("killed.tmp")), TimeSpan.FromSeconds(10)));
+            .Any(path => !path.Contains("killed")), TimeSpan.FromSeconds(10)));
         var watch = Stopwatch.StartNew();
         backup.Dispose();
         Assert.True(watch.Elapsed < TimeSpan.FromSeconds(3), $"Shutdown waited {watch.Elapsed}.");
@@ -131,21 +162,21 @@ public sealed class DatabaseBackupTests : IDisposable
         Execute(source, "CREATE TABLE records(id INTEGER PRIMARY KEY); INSERT INTO records VALUES(1);");
         var clock = new Clock();
         string directory = Path.Combine(_root, "backups");
-        var backup = new SqliteDatabaseBackup(directory, clock);
-        Assert.True(backup.TryCreate(source));
+        var backup = new SqliteDatabaseBackup(Live, directory, clock);
+        Assert.True(backup.TryCreate());
         File.WriteAllText(Path.Combine(directory, "collector-recovered.db"), "manual");
         File.WriteAllText(Path.Combine(directory, "collector-backup-manual.db"), "manual");
         Execute(source, "INSERT INTO records VALUES(2);");
         clock.Advance(TimeSpan.FromMinutes(59));
-        Assert.False(backup.TryCreate(source));
+        Assert.False(backup.TryCreate());
         Assert.Equal(1L, Count(Snapshot(), "records"));
         clock.Advance(TimeSpan.FromMinutes(1));
-        Assert.True(backup.TryCreate(source));
+        Assert.True(backup.TryCreate());
         Assert.Equal(2L, Count(Snapshot(), "records"));
         for (int day = 0; day < 15; day++)
         {
             clock.Advance(TimeSpan.FromDays(1));
-            Assert.True(backup.TryCreate(source));
+            Assert.True(backup.TryCreate());
         }
         Assert.Equal(16, Directory.GetFiles(directory, "*.db").Length); // 14 daily + two manual files.
         Assert.False(File.Exists(Snapshot()));
@@ -163,6 +194,7 @@ public sealed class DatabaseBackupTests : IDisposable
         Assert.Equal("data/backups", CollectorSettingsLoader.Load(path).SqliteBackupDirectory);
     }
 
+    private string Live => Path.Combine(_root, "live.db");
     private string Snapshot() => Path.Combine(_root, "backups", "collector-backup-2026-10-20.db");
     private static AppEvent Event() => new(Start, Start.AddSeconds(10), "test.exe", 1, "0x1", "", "Active", "test");
 

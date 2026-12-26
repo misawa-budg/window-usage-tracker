@@ -84,8 +84,8 @@ internal sealed class SqliteEventWriter : IAppEventWriter
         _extendCommand.Parameters.Add("$id", SqliteType.Integer);
         if (!string.IsNullOrWhiteSpace(backupDirectory))
         {
-            _backup = new SqliteDatabaseBackup(backupDirectory);
-            _backup.StartIfDue(_connection);
+            _backup = new SqliteDatabaseBackup(databasePath, backupDirectory);
+            _backup.StartIfDue();
         }
     }
 
@@ -123,7 +123,7 @@ internal sealed class SqliteEventWriter : IAppEventWriter
         }
         finally
         {
-            _backup?.Dispose(); // Still reading through this connection.
+            _backup?.Dispose();
             _insertCommand.Dispose();
             _extendCommand.Dispose();
             _connection.Dispose();
@@ -143,7 +143,7 @@ internal sealed class SqliteEventWriter : IAppEventWriter
         try
         {
             FlushBuffer();
-            _backup?.StartIfDue(_connection);
+            _backup?.StartIfDue();
         }
         catch (SqliteException error) when (error.SqliteErrorCode == SqliteBusy && _buffer.Count < MaximumBufferedWhileLocked)
         {
