@@ -31,8 +31,9 @@ internal sealed class SqliteEventWriter : IAppEventWriter
 
         _connection = new SqliteConnection(new SqliteConnectionStringBuilder
         {
-            DataSource = databasePath, Mode = SqliteOpenMode.ReadWriteCreate, Cache = SqliteCacheMode.Shared,
-            DefaultTimeout = 2
+            DataSource = databasePath, Mode = SqliteOpenMode.ReadWriteCreate, Cache = SqliteCacheMode.Private,
+            DefaultTimeout = 2,
+            Pooling = false // Dispose must really close the database, so that the WAL is merged back into the file.
         }.ToString());
         _connection.Open();
         AvoidWaitingForDiskOnEverySave(_connection);
