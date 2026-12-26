@@ -85,7 +85,7 @@ internal sealed class SqliteEventWriter : IAppEventWriter
         if (!string.IsNullOrWhiteSpace(backupDirectory))
         {
             _backup = new SqliteDatabaseBackup(backupDirectory);
-            _backup.TryCreate(_connection);
+            _backup.StartIfDue(_connection);
         }
     }
 
@@ -120,10 +120,10 @@ internal sealed class SqliteEventWriter : IAppEventWriter
         try
         {
             FlushBuffer();
-            _backup?.TryCreate(_connection, force: true);
         }
         finally
         {
+            _backup?.Dispose(); // Still reading through this connection.
             _insertCommand.Dispose();
             _extendCommand.Dispose();
             _connection.Dispose();
@@ -140,7 +140,11 @@ internal sealed class SqliteEventWriter : IAppEventWriter
     // Another process holding the database briefly must not end collection; the buffer is saved next time.
     private void FlushUnlessLocked()
     {
-        try { FlushBuffer(); }
+        try
+        {
+            FlushBuffer();
+            _backup?.StartIfDue(_connection);
+        }
         catch (SqliteException error) when (error.SqliteErrorCode == SqliteBusy && _buffer.Count < MaximumBufferedWhileLocked)
         {
             Console.Error.WriteLine($"Database is locked; {_buffer.Count} events will be saved later.");
@@ -216,7 +220,6 @@ internal sealed class SqliteEventWriter : IAppEventWriter
         }
         finally { _insertCommand.Transaction = _extendCommand.Transaction = null; }
         _buffer.Clear();
-        _backup?.TryCreate(_connection);
     }
 
     // Only a checkpoint ends without the state changing.
