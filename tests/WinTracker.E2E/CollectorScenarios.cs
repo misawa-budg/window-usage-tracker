@@ -7,7 +7,7 @@ namespace WinTracker.E2E;
 internal static class CollectorScenarios
 {
     private const string App = "WinTrackerE2E-Editor";
-    private const string TaskName = "WinTracker.E2E";
+    public const string TaskName = "WinTracker.E2E";
     private static readonly TimeSpan TwoCheckpoints = TimeSpan.FromSeconds(TestBundle.CheckpointSeconds * 2 + 1);
 
     public static string Recording(TestBundle bundle)
@@ -89,7 +89,7 @@ internal static class CollectorScenarios
 
     public static string StartupTask(TestBundle bundle)
     {
-        if (Environment.GetEnvironmentVariable("WINTRACKER_HOME") is { Length: > 0 })
+        if (Enum.GetValues<EnvironmentVariableTarget>().Any(x => Environment.GetEnvironmentVariable("WINTRACKER_HOME", x) is { Length: > 0 }))
             return "対象外（WINTRACKER_HOMEが設定されており、実データに書き込むおそれがあるため実行しません）";
         string script = Path.Combine(bundle.Root, "scripts", "Register-CollectorStartupTask.ps1");
         PowerShell(bundle, script, "-CollectorExePath", bundle.Collector, "-TaskName", TaskName);

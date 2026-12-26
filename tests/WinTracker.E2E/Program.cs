@@ -29,6 +29,12 @@ if (Mutex.TryOpenExisting(@"Local\WinTrackerCollector", out Mutex? running))
 // Japanese characters and a space on purpose: the startup task used to break on such paths.
 string temporary = Path.Combine(Path.GetTempPath(), "WinTracker-E2E-" + Guid.NewGuid().ToString("N")[..8]);
 var bundle = new TestBundle(Path.Combine(temporary, "利用者 テスト"), build, output);
+Console.CancelKeyPress += (_, _) =>
+{
+    // Ctrl+C skips finally blocks. A leftover test Collector would keep the real one from starting.
+    bundle.EnsureStopped();
+    bundle.Run("schtasks.exe", "/Delete", "/TN", CollectorScenarios.TaskName, "/F");
+};
 var results = new List<(string Name, string Result, bool Failed)>();
 var clock = Stopwatch.StartNew();
 
@@ -46,6 +52,7 @@ if (anyFailed) Console.WriteLine($"調査用に一時フォルダを残してい
 else
     try { Directory.Delete(temporary, recursive: true); }
     catch (Exception error) when (error is IOException or UnauthorizedAccessException) { Console.WriteLine($"一時フォルダを削除できませんでした: {temporary}"); }
+Console.WriteLine("普段の記録を再開するには、いつものCollectorを起動し直してください。");
 return anyFailed ? 1 : 0;
 
 async Task Scenario(string name, Func<Task<string>> action)

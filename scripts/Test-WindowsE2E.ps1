@@ -48,6 +48,8 @@ try {
     Invoke-Native git @("worktree", "add", "--detach", $baseSource, $BaseRef)
     Build-Viewer $baseSource $baseBuild
 
+    # Keep the system code page, so that messages from powershell.exe and schtasks.exe stay readable.
+    $env:DOTNET_CLI_CONSOLE_USE_DEFAULT_ENCODING = "1"
     & dotnet run --project tests/WinTracker.E2E -c Release -- $build (Join-Path $work "result") (Join-Path $baseBuild "WinTracker.Viewer.exe")
     $exitCode = $LASTEXITCODE
 }
