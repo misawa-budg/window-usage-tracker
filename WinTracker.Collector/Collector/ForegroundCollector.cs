@@ -81,7 +81,8 @@ internal static class ForegroundCollector
             {
                 DateTimeOffset now = clock.GetUtcNow();
                 // Do not bridge sleep, long stalls, or backwards wall-clock adjustments.
-                TimeSpan maximumGap = TimeSpan.FromSeconds(settings.CheckpointIntervalSeconds * 2);
+                // The floor keeps our own wait for a locked database from looking like a gap.
+                TimeSpan maximumGap = TimeSpan.FromSeconds(Math.Max(settings.CheckpointIntervalSeconds * 2, 10));
                 bool clockWentBackwards = now < lastObserved;
                 if (clockWentBackwards || now - lastObserved > maximumGap)
                 {
