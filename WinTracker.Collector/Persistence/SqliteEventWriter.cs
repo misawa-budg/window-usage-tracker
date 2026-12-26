@@ -35,6 +35,7 @@ internal sealed class SqliteEventWriter : IAppEventWriter
             DefaultTimeout = 2
         }.ToString());
         _connection.Open();
+        AvoidWaitingForDiskOnEverySave(_connection);
         InitializeSchema(_connection);
 
         _insertCommand = _connection.CreateCommand();
@@ -149,6 +150,23 @@ internal sealed class SqliteEventWriter : IAppEventWriter
         {
             Console.Error.WriteLine($"Database is locked; {_buffer.Count} events will be saved later.");
         }
+    }
+
+    // Saving runs on the collection loop, so each wait for a slow disk is a gap in the record.
+    // WAL with NORMAL syncs only at occasional checkpoints. A power failure may lose the latest
+    // saves but does not corrupt the database.
+    private static void AvoidWaitingForDiskOnEverySave(SqliteConnection connection)
+    {
+        using var command = connection.CreateCommand();
+        try
+        {
+            command.CommandText = "PRAGMA journal_mode=WAL;";
+            if ((string?)command.ExecuteScalar() != "wal") return;
+        }
+        // Another process is reading. The current mode still works; try again at the next start.
+        catch (SqliteException error) when (error.SqliteErrorCode == SqliteBusy) { return; }
+        command.CommandText = "PRAGMA synchronous=NORMAL;";
+        command.ExecuteNonQuery();
     }
 
     private static void InitializeSchema(SqliteConnection connection)

@@ -151,6 +151,8 @@ public sealed class DatabaseBackupTests : IDisposable
             Assert.True(SpinWait.SpinUntil(() => Directory.Exists(directory) &&
                 Directory.GetFiles(directory, "*.db").Length == 1, TimeSpan.FromSeconds(10)));
         }
+        Assert.False(File.Exists(database + "-wal")); // Nothing is left outside the file after a normal stop.
+        using (var saved = Open("live.db")) Assert.Equal("wal", Scalar(saved, "PRAGMA journal_mode;"));
         Assert.Equal(1L, Count(database, "app_events"));
         Assert.Equal(0L, Count(Assert.Single(Directory.GetFiles(directory)), "app_events"));
     }
