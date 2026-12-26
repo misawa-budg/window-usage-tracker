@@ -52,6 +52,8 @@ public static class CollectorSettingsLoader
                 EnableBrowserTracking = parsed.EnableBrowserTracking,
                 StoreBrowserHostnames = parsed.StoreBrowserHostnames,
                 SqliteFilePath = sqliteFilePath,
+                SqliteBackupDirectory = string.IsNullOrWhiteSpace(parsed.SqliteBackupDirectory)
+                    ? null : parsed.SqliteBackupDirectory.Trim(),
                 ExcludedExeNames = excludedExeNames
             };
         }
